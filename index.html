@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Werewolf — Local Multiplayer</title>
+<style>
+/* --- UI ใหม่แบบสวยทันสมัย --- */
+body{
+    margin:0;
+    font-family:"Sarabun",sans-serif;
+    background:linear-gradient(135deg,#0a0f1f,#101a34,#0b1128);
+    color:#eef6ff;
+    padding:20px;
+}
+h1{
+    text-align:center;
+    margin-bottom:20px;
+    font-size:32px;
+    text-shadow:0 0 10px rgba(255,255,255,0.2);
+}
+.wrap{
+    display:grid;
+    grid-template-columns:380px 1fr;
+    gap:16px;
+    max-width:1200px;
+    margin:auto;
+}
+.card{
+    background:rgba(255,255,255,0.06);
+    padding:16px;
+    border-radius:16px;
+    border:1px solid rgba(255,255,255,0.08);
+    backdrop-filter:blur(8px);
+    box-shadow:0 0 12px rgba(0,0,0,0.3);
+}
+button{
+    background:#8b5cf6;
+    color:#fff;
+    border:none;
+    padding:10px 14px;
+    border-radius:10px;
+    cursor:pointer;
+    font-size:15px;
+    transition:0.2s;
+}
+button:hover{background:#7c3aed}
+
+input{
+    width:100%;
+    padding:10px;
+    margin-top:6px;
+    background:#1c2440;
+    border:1px solid #334155;
+    color:white;
+    border-radius:8px;
+}
+
+.playersGrid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(140px,1fr));
+    gap:10px;
+}
+.playerCard{
+    background:rgba(255,255,255,0.05);
+    padding:10px;
+    text-align:center;
+    border-radius:12px;
+    border:1px solid rgba(255,255,255,0.1);
+    box-shadow:0 0 6px rgba(0,0,0,0.3);
+}
+
+#log{
+    height:200px;
+    overflow:auto;
+    padding:6px;
+    background:rgba(0,0,0,0.35);
+    border-radius:10px;
+    display:none; /* ซ่อน log */
+}
+
+#viewArea{
+    min-height:120px;
+    padding:16px;
+    border-radius:12px;
+    background:rgba(255,255,255,0.04);
+    border:1px solid rgba(255,255,255,0.08);
+    box-shadow:inset 0 0 10px rgba(0,0,0,0.3);
+}
+
+/* ปรับปุ่มใน playerCard ให้เล็กลง */
+.playerCard button{
+    margin-top:8px;
+    padding:6px 8px;
+    font-size:13px;
+    border-radius:8px;
+}
+@media (max-width:768px){
+    body{padding:12px}
+    h1{font-size:22px}
+    .wrap{grid-template-columns:1fr}
+    button{width:100%}
+}
+</style>
+</head>
+
+<body>
+<h1>🐺 Werewolf — หมู่บ้านทรายพาหลอน</h1>
+
+<div class="wrap">
+
+    <!-- ตั้งค่า -->
+    <div class="card">
+        <h3>ตั้งค่า & ผู้เล่น</h3>
+
+        <input id="playerName" placeholder="ชื่อผู้เล่น">
+        <button id="addBtn">เพิ่มผู้เล่น</button>
+
+        <div id="playerList" style="margin-top:10px"></div>
+
+        <button id="startBtn" style="margin-top:12px;width:100%">เริ่มเกม (แจกบท + ดูบท 2 นาที)</button>
+        <button id="resetBtn" style="margin-top:8px;background:#475569;width:100%">รีเซ็ต</button>
+
+        <p>สถานะ: <span id="status">เตรียมตัว</span></p>
+        <p>เวลาเรียกดูบท: <span id="timer">--</span></p>
+
+        <div id="log"></div>
+    </div>
+
+    <!-- พื้นที่แสดงผล -->
+    <div class="card">
+        <div id="viewArea">กิจกรรมเกมจะแสดงที่นี่</div>
+        <h4 style="margin-top:16px">ผู้เล่น (กดดูบทบาท)</h4>
+        <div id="playersArea" class="playersGrid"></div>
+    </div>
+
+</div>
+
+<script>
+/* ---------------- TEXT-TO-SPEECH ---------------- */
+function speak(text){
+    if(!('speechSynthesis' in window)) return;
+    const v = new SpeechSynthesisUtterance(text);
+    v.lang = "th-TH";
+    speechSynthesis.speak(v);
+}
+
+/* ---------------- ตัวแปรหลัก ---------------- */
+let players = [], phase = 'setup', timer = null, viewSeconds = 120;
+let nightActions = { wolf: null, seer: null, guard: null };
+
+const el = id => document.getElementById(id);
+
+function uid(){ return Math.random().toString(36).slice(2,9); }
+function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; }}
+
+/* ---------------- UI ---------------- */
+function renderPlayersArea(){
+    el('playersArea').innerHTML = '';
+    players.filter(p=>p.alive).forEach(p=>{
+        const c = document.createElement('div');
+        c.className = 'playerCard';
+        c.innerHTML =
+            `<div><strong>${escapeHtml(p.name)}</strong></div>
+             <button onclick="viewRole('${p.id}')">ดูบทบาท</button>`;
+        el('playersArea').appendChild(c);
+    });
+}
+function renderPlayerList(){
+    el('playerList').innerHTML = '';
+    players.forEach(p=>{
+        const d = document.createElement('div');
+        d.textContent = `${escapeHtml(p.name)} ${p.alive ? '' : '(ตาย)'}`;
+        el('playerList').appendChild(d);
+    });
+}
+function renderAll(){ renderPlayersArea(); renderPlayerList(); el('status').textContent = phase; }
+
+function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+/* ---------------- เพิ่มผู้เล่น ---------------- */
+function addPlayer(){
+    const name = el('playerName').value.trim();
+    if(!name) return alert('กรุณากรอกชื่อ');
+    players.push({ id: uid(), name, role: null, alive: true, viewed: false });
+    el('playerName').value = '';
+    renderAll();
+}
+
+/* ---------------- รีเซ็ตเกม ---------------- */
+function resetGame(){
+    if(!confirm("รีเซ็ตเกมทั้งหมด?")) return;
+    players.forEach(p=>{ p.role = null; p.alive = true; p.viewed = false; });
+    phase = 'setup';
+    nightActions = { wolf: null, seer: null, guard: null };
+    clearInterval(timer);
+    el('status').textContent = 'เตรียมตัว';
+    el('timer').textContent = '--';
+    el('viewArea').innerHTML = 'กิจกรรมเกมจะแสดงที่นี่';
+    renderAll();
+}
+
+/* ---------------- ดูบทบาท ---------------- */
+function viewRole(id){
+    const p = players.find(x=>x.id === id);
+    if(!p) return;
+    alert(`${p.name} — บทบาทของคุณ: ${p.role}`);
+    p.viewed = true;
+    renderAll();
+    checkAllViewed();
+}
+
+/* ---------------- แจกบทบาท ---------------- */
+function assignRoles(){
+    const n = players.length;
+    let roles = [];
+
+    if(n > 6) roles.push("หมาป่า","หมาป่า");
+    else roles.push("หมาป่า");
+
+    roles.push("ผู้หยั่งรู้","ผู้พิทักษ์","นายพราน");
+
+    while(roles.length < n) roles.push("ชาวบ้าน");
+
+    shuffle(roles);
+    players.forEach((p,i)=>{ p.role = roles[i]; p.viewed = false; p.alive = true; });
+}
+
+/* ---------------- ช่วงดูบท ---------------- */
+function startViewPhase(){
+    phase = 'viewing';
+    speak("เริ่มดูบทบาท");
+    let s = viewSeconds;
+    el('timer').textContent = s+" วินาที";
+
+    timer = setInterval(()=>{
+        s--;
+        el('timer').textContent = s+" วินาที";
+
+        if(players.every(p=>!p.alive || p.viewed)){
+            clearInterval(timer); startNightSequence();
+        }
+        if(s<=0){
+            clearInterval(timer); startNightSequence();
+        }
+
+    },1000);
+}
+
+/* ---------------- กลางคืน ---------------- */
+function startNightSequence(){
+    phase = 'night';
+    nightActions = { wolf:null, seer:null, guard:null };
+    speak("ถึงเวลากลางคืนให้ทุกคนหลับตา");
+    sequenceRoles(["หมาป่า","ผู้หยั่งรู้","ผู้พิทักษ์"],0);
+}
+
+/* ลำดับกลางคืน */
+function sequenceRoles(list, idx){
+    if(idx >= list.length){ resolveNight(); return; }
+
+    const role = list[idx];
+    const aliveActors = players.filter(p => p.alive && p.role === role);
+    const allActors = players.filter(p => p.role === role);
+
+    el('viewArea').innerHTML = `ถึงตา <strong>${role}</strong>`;
+    speak(`ถึงตา ${role}`);
+
+    if(allActors.length === 0){
+        setTimeout(()=>sequenceRoles(list,idx+1),1200);
+        return;
+    }
+    if(aliveActors.length === 0){
+        el('viewArea').innerHTML += `<div style="color:#ccc">(ตายแล้ว — ข้ามใน 10 วิ)</div>`;
+        setTimeout(()=>sequenceRoles(list,idx+1),10000);
+        return;
+    }
+
+    const actor = aliveActors[0];
+    el('viewArea').innerHTML += `<div>เลือกเป้าหมาย</div>`;
+
+    players.filter(p=>p.alive).forEach(t=>{
+        const b=document.createElement('button');
+        b.textContent=t.name;
+        b.onclick=()=>{
+
+            if(role==="หมาป่า"){
+                nightActions.wolf=t.id;
+                sequenceRoles(list,idx+1);
+            }
+
+            else if(role==="ผู้หยั่งรู้"){
+                if(t.id===actor.id) return alert("เลือกตัวเองไม่ได้");
+                nightActions.seer=t.id;
+                alert(`บทของ ${t.name}: ${t.role}`);
+                sequenceRoles(list,idx+1);
+            }
+
+            else if(role==="ผู้พิทักษ์"){
+                nightActions.guard=t.id;
+                sequenceRoles(list,idx+1);
+            }
+        };
+        el('viewArea').appendChild(b);
+    });
+}
+
+/* ---------------- ✔️ สรุปผลกลางคืน ---------------- */
+function resolveNight(){
+    const wolf = nightActions.wolf;
+    const guard = nightActions.guard;
+
+    let dead = null;
+
+    if(wolf && wolf !== guard){
+        const victim = players.find(p=>p.id===wolf && p.alive);
+        if(victim){ victim.alive=false; dead=victim; }
+    }
+
+    /* ---------------- ✔️ นายพรานตายกลางคืน ยิงได้ 1 คน ---------------- */
+    if(dead && dead.role === "นายพราน"){
+        speak("นายพรานถูกฆ่า เลือกยิงหนึ่งคนก่อนตาย");
+        el('viewArea').innerHTML = "นายพรานถูกฆ่า — เลือกยิง 1 คน";
+
+        players.filter(p=>p.alive).forEach(t=>{
+            const b=document.createElement('button');
+            b.textContent=`ยิง ${t.name}`;
+            b.onclick=()=>{ 
+                t.alive=false;
+                alert(`นายพรานยิง ${t.name}`);
+                renderAll();
+                setTimeout(()=>startMorning(dead),800);
+            };
+            el('viewArea').appendChild(b);
+        });
+
+        return;
+    }
+
+    setTimeout(()=>startMorning(dead),500);
+}
+
+/* ---------------- ✔️ ตอนเช้า ---------------- */
+function startMorning(dead){
+    phase='day';
+
+    if(dead){
+        el('viewArea').innerHTML=`เช้าแล้ว — ผู้ตายคือ ${dead.name}`;
+        speak(`เช้านี้มีคนตาย ${dead.name}`);
+    }else{
+        el('viewArea').innerHTML="เช้าแล้ว — ไม่มีใครตาย";
+        speak("เช้านี้ไม่มีใครตาย");
+    }
+
+    renderAll();
+    setTimeout(()=>prepareVoting(),600);
+}
+
+/* ---------------- ✔️ โหวต ---------------- */
+function prepareVoting(){
+    const alive = players.filter(p=>p.alive);
+
+    el('viewArea').innerHTML="โหวตผู้ต้องสงสัย";
+    speak("ให้ทุกคนโหวตผู้ต้องสงสัย");
+
+    alive.forEach(t=>{
+        const b=document.createElement('button');
+        b.textContent=t.name;
+
+        b.onclick=()=>{
+
+            /* ---------------- ✔️ ถ้านายพรานถูกโหวตตาย ยิง 1 คน ---------------- */
+            if(t.role === "นายพราน"){
+                speak("นายพรานถูกโหวตตาย เลือกยิงหนึ่งคนก่อนออกจากเกม");
+                t.alive = false;
+
+                el('viewArea').innerHTML = "นายพรานถูกโหวตออก — เลือกยิง 1 คน";
+
+                players.filter(p=>p.alive).forEach(target=>{
+                    const z=document.createElement('button');
+                    z.textContent="ยิง "+target.name;
+                    z.onclick=()=>{ 
+                        target.alive=false;
+                        alert(`นายพรานยิง ${target.name}`);
+                        renderAll();
+                        checkWin();
+                        if(phase!=="ended"){
+                            setTimeout(()=>startNightSequence(),800);
+                        }
+                    };
+                    el('viewArea').appendChild(z);
+                });
+
+                return;
+            }
+
+            /* ---------------- ✔️ โหวตคนอื่น ---------------- */
+            t.alive=false;
+            speak(`${t.name} ถูกโหวตให้ตาย`);
+            alert(`${t.name} ถูกโหวตออก`);
+            renderAll();
+            checkWin();
+
+            if(phase !== "ended"){
+                setTimeout(()=>startNightSequence(),800);
+            }
+
+        };
+
+        el('viewArea').appendChild(b);
+    });
+}
+
+/* ---------------- ✔️ เช็คผู้ชนะ ---------------- */
+function checkWin(){
+    const alive = players.filter(p=>p.alive);
+    const wolves = alive.filter(p=>p.role==="หมาป่า").length;
+    const villagers = alive.length - wolves;
+
+    if(wolves===0){
+        alert("ชาวบ้านชนะ!");
+        speak("ชาวบ้านชนะ เพราะหมาป่าถูกกำจัดหมดแล้ว");
+        el('viewArea').innerHTML="ชาวบ้านชนะ!";
+        phase="ended";
+    }
+    else if(villagers===0){
+        alert("หมาป่าชนะ!");
+        speak("หมาป่าชนะ เพราะชาวบ้านถูกฆ่าหมด");
+        el('viewArea').innerHTML="หมาป่าชนะ!";
+        phase="ended";
+    }
+    else if(wolves>=villagers){
+        alert("หมาป่าชนะ จำนวนเท่ากัน");
+        speak("หมาป่าชนะ เพราะจำนวนเท่ากับชาวบ้าน");
+        el('viewArea').innerHTML="หมาป่าชนะ!";
+        phase="ended";
+    }
+}
+
+/* ---------------- ปุ่ม ---------------- */
+el('addBtn').addEventListener('click', addPlayer);
+el('resetBtn').addEventListener('click', resetGame);
+
+el('startBtn').addEventListener('click', ()=>{
+    if(players.length < 3) return alert("ต้องมีผู้เล่นอย่างน้อย 3 คน");
+    assignRoles();
+    startViewPhase();
+});
+
+renderAll();
+</script>
+</body>
+</html>
